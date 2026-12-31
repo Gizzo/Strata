@@ -17231,6 +17231,72 @@ int main(int argc, char** argv) {
             (void) pf;
             rss_probe("after the prefetch hints");
         }
+#if defined(STRATA_Q4_TP2) && defined(STRATA_HAVE_Q4S) && defined(__linux__)
+        // Opt-in Linux CUDA split experiment. At this point host_res includes every
+        // device's cache. Keep a permanent host copy even for initial VRAM hits:
+        // once evicted they can be promoted again without per-swap CPU assembly.
+        const char* split_tier = ::strata::program::RuntimeConfig::value("STRATA_Q4S_SPLIT_TIER");
+        const char* tier_policy = ::strata::program::RuntimeConfig::value("STRATA_Q4S_PCIE_TIER");
+        if (multi_gpu && !stages.empty() && srcp == &q4s_src && o.serve &&
+            split_tier && std::strcmp(split_tier, "1") == 0 &&
+            !(tier_policy && std::strcmp(tier_policy, "0") == 0)) {
+            const auto& layout = strata::kernels::cpu::expert_layout();
+            const auto mem = strata::core::sample_host_memory();
+            uint64_t keep = mem ? std::max<uint64_t>(3ull << 30, mem->limit / 10) : 0;
+            if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_Q4S_PCIE_TIER_KEEP_MIB"); v && *v)
+                keep = std::max<uint64_t>(keep, uint64_t(std::max(0LL, std::atoll(v))) << 20);
+            uint64_t budget = mem && mem->available > keep ? mem->available - keep : 0;
+            if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_Q4S_PCIE_TIER_MIB"); v && *v)
+                budget = std::min<uint64_t>(budget, uint64_t(std::max(0LL, std::atoll(v))) << 20);
+
+            auto align256 = [](uint64_t n) { return (n + 255) & ~uint64_t(255); };
+            uint64_t need = align256(layout.max_blob);
+            std::vector<std::pair<int32_t,int32_t>> pairs;
+            pairs.reserve(host_res.size());
+            for (int pass = 0; pass < 2; ++pass) {
+                for (size_t i = 0; i < host_res.size(); ++i) {
+                    if ((host_res[i] != strata::core::kNotResident) != (pass != 0)) continue;
+                    const int32_t l = int32_t(i / g.n_expert), e = int32_t(i % g.n_expert);
+                    pairs.emplace_back(l, e);
+                    need += align256(layout.blob_bytes(l, e));
+                }
+            }
+            // Never silently benchmark a partial tier. If host memory is short
+            // or allocation fails, leave the stock mapped path in place.
+            std::string why;
+            const auto started = Clock::now();
+            const uint64_t got = need <= budget && !pairs.empty() ? q4s_src.pin_tier(pairs, need, why) : 0;
+            if (!got) {
+                std::fprintf(stderr, "strata split tier: off (need=%llu budget=%llu %s)\n",
+                             (unsigned long long) need, (unsigned long long) budget, why.c_str());
+            } else {
+                if (size_t(q4s_src.tier_blobs()) != pairs.size()) {
+                    std::fprintf(stderr, "strata split tier: incomplete allocation\n");
+                    return 1;
+                }
+                // The source stores one device alias. Validate the portable
+                // mapping under each CUDA context before routing any misses.
+                const auto first = pairs.front();
+                const auto* host = q4s_src.blob(first.first, first.second);
+                const auto* alias = q4s_src.device_alias(first.first, first.second);
+                for (size_t i = 0; i <= stages.size(); ++i) {
+                    const int dev = i ? stages[i - 1]->dev : primary_device;
+                    const strata::core::OnDevice guard(dev);
+                    int current = -1;
+                    void* ptr = nullptr;
+                    if (!alias || !host || cudaGetDevice(&current) != cudaSuccess || current != dev ||
+                        cudaHostGetDevicePointer(&ptr, const_cast<uint8_t*>(host), 0) != cudaSuccess || ptr != alias) {
+                        std::fprintf(stderr, "strata split tier: invalid shared mapping on CUDA%d\n", dev);
+                        return 1;
+                    }
+                    std::fprintf(stderr, "strata split tier: CUDA%d shared alias verified\n", dev);
+                }
+                std::fprintf(stderr, "strata split tier: %zu experts, %lld resident, %zu misses, %llu bytes, %.2f s\n",
+                             pairs.size(), (long long) resident, pairs.size() - size_t(resident),
+                             (unsigned long long) got, std::chrono::duration<double>(Clock::now() - started).count());
+            }
+        }
+#endif
 #if defined(STRATA_Q4_LITE)
         // B12: once 100% of experts are GPU-resident, release the redundant 11-20 GiB host RAM expert arena
         // (and its pinned pages) and bind a zero-RSS lazy mapped FileExpertSource fallback for any later elastic
