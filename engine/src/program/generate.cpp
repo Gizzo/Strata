@@ -1657,6 +1657,7 @@ struct Options {
     std::string mtp;
     int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
     bool mtp_window_given = false;
+    bool q4s_split_tier = false;
     /// Plan v0.3 P6: the share (0..1) of each layer's distinct missed experts the GPU reads over PCIe from the
     /// pinned arena while the CPU computes the rest (verify windows).
     double pcie_frac = -1.0;   ///< < 0: the model's default (0.2 direct for the Q2_0 pack, 0.55 DMA for native packs)
@@ -2117,6 +2118,8 @@ void usage() {
                  "  --window-hashes PATH per verify window, a line with its index, position, size, a 64-bit hash of\n"
                  "                       its final residual rows and its argmaxes: two builds that do the same\n"
                  "                       arithmetic write the same file (use with --spec-follow, --adapt-every 0)\n"
+                 "  --q4s-split-tier     pin all Q4S experts in host RAM for Linux CUDA multi-GPU split serving\n"
+                 "                       (off by default; also STRATA_Q4S_SPLIT_TIER=1; subject to host RAM budget)\n"
                  "  --deterministic      (or STRATA_DETERMINISTIC=1; off by default) the same prompt and settings give the\n"
                  "                       same answer on every run: every missed expert is computed on the GPU (--pcie-frac 1\n"
                  "                       when you give none) and the prompt does not use CPU experts\n"
@@ -5233,6 +5236,7 @@ int main(int argc, char** argv) {
         else if (a == "--window-hashes") o.window_hashes = next("--window-hashes");
         else if (a == "--mtp") o.mtp = next("--mtp");
         else if (a == "--mtp-window") { o.mtp_window = std::atoll(next("--mtp-window")); o.mtp_window_given = true; }
+        else if (a == "--q4s-split-tier") o.q4s_split_tier = true;
         else if (a == "--pcie-frac") o.pcie_frac = std::atof(next("--pcie-frac"));
         else if (a == "--cpu-experts") o.cpu_experts = next("--cpu-experts");
         else if (a == "--deterministic") { /* read in main(): g_deterministic */ }
@@ -17238,7 +17242,7 @@ int main(int argc, char** argv) {
         const char* split_tier = ::strata::program::RuntimeConfig::value("STRATA_Q4S_SPLIT_TIER");
         const char* tier_policy = ::strata::program::RuntimeConfig::value("STRATA_Q4S_PCIE_TIER");
         if (multi_gpu && !stages.empty() && srcp == &q4s_src && o.serve &&
-            split_tier && std::strcmp(split_tier, "1") == 0 &&
+            (o.q4s_split_tier || (split_tier && std::strcmp(split_tier, "1") == 0)) &&
             !(tier_policy && std::strcmp(tier_policy, "0") == 0)) {
             const auto& layout = strata::kernels::cpu::expert_layout();
             const auto mem = strata::core::sample_host_memory();
