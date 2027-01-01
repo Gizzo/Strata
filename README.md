@@ -8,6 +8,10 @@
 <h3 align="center">Run powerful AI on your own computer.</h3>
 <p align="center">Chat, code and work with images, locally.</p>
 
+> **Gizzo fork · [Q4S setup and benchmarks](docs/q4s/README.md)**
+>
+> This fork adds two optional CUDA experiments for layer-split serving. On two RTX 3060s, the shared host tier increased coding decode speed by 7.8–29.3% across four context reservations. It used 20.29 GiB of pinned RAM and increased startup time. The swap ring slowed decoding. Both default to off. Build from this branch to try them. The download links below point to upstream releases.
+
 <p align="center">
   <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> ·
   <a href="#hardware">Hardware</a> · <a href="#tools">Tools</a> ·
