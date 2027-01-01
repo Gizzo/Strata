@@ -129,6 +129,9 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #define STRATA_Q4_TP2 1
 #include "strata/core/tp2_comm.hpp"
 #include "strata/prefill/tp2_prefill_q4.hpp"
+#if defined(STRATA_HAVE_Q4S)
+#include "q4s_swap_ring.hpp"
+#endif
 #endif
 #if defined(STRATA_GPU_METAL)
 #include "../backends/metal/provider.hpp"
@@ -24495,6 +24498,24 @@ int main(int argc, char** argv) {
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             return snap;
         };
+#if defined(STRATA_Q4_TP2) && defined(STRATA_HAVE_Q4S)
+        // Experimental, CUDA layer splits only. Leave CPU miss routing and
+        // cache admission unchanged. Use the original path for pinned blobs.
+        std::unique_ptr<strata::program::Q4sSwapRing[]> swap_rings;
+        const char* ring_switch = ::strata::program::RuntimeConfig::value("STRATA_Q4S_SWAP_RING");
+        if (multi_gpu && srcp == &q4s_src && ring_switch && std::strcmp(ring_switch, "1") == 0) {
+            const size_t stride = strata::kernels::cpu::expert_layout().max_blob;
+            swap_rings = std::make_unique<strata::program::Q4sSwapRing[]>(stages.size() + 1);
+            for (size_t i = 0; i <= stages.size(); ++i) {
+                std::string why;
+                if (!swap_rings[i].init(i ? stages[i - 1]->dev : primary_device, stride, why)) {
+                    std::fprintf(stderr, "strata swap ring: unavailable (%s), using original copies\n", why.c_str());
+                    swap_rings.reset();
+                    break;
+                }
+            }
+        }
+#endif
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
@@ -24727,8 +24748,15 @@ int main(int argc, char** argv) {
                     strata::core::BlobPart parts[3];
                     const int np = srcp->blob_parts(s.layer, s.in, parts);
                     std::string serr;
-                    if (slot < 0 || np <= 0 || dst_cache->slot_capacity(slot) < need_bytes ||
-                        !dst_cache->fill_slot_parts(slot, parts, np, gs ? gs->adapt_stream : adapt_stream, serr)) {
+                    const auto upload = [&]() {
+                        const auto stream = gs ? gs->adapt_stream : adapt_stream;
+#if defined(STRATA_Q4_TP2)
+                        if (swap_rings && np == 2)
+                            return swap_rings[stn].fill(*dst_cache, slot, parts, need_bytes, stream, serr);
+#endif
+                        return dst_cache->fill_slot_parts(slot, parts, np, stream, serr);
+                    };
+                    if (slot < 0 || np <= 0 || dst_cache->slot_capacity(slot) < need_bytes || !upload()) {
                         std::fprintf(stderr, "strata serve: adaptive Q4S swap copy failed (layer %d, expert %d, slot %d): %s\n",
                                      (int) s.layer, (int) s.in, (int) slot, serr.c_str());
                         return false;
