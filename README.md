@@ -10,7 +10,7 @@
 
 > **Gizzo fork · [Q4S setup and benchmarks](docs/q4s/README.md)**
 >
-> This fork adds two optional CUDA experiments for layer-split serving. On two RTX 3060s, the shared host tier increased coding decode speed by 7.8–29.3% across four context reservations. It used 20.29 GiB of pinned RAM and increased startup time. The swap ring slowed decoding. Both default to off. Build from this branch to try them. The download links below point to upstream releases.
+> In the [merged CUDA benchmark](docs/q4s/merged/README.md) on two RTX 3060s, the shared host tier increased coding decode speed by 7.5–29.8% across four context reservations. It used 20.29 GiB of pinned RAM and increased startup time. The swap ring alone slowed decoding by 8.8% at 192K. Both options default to off. Build from this branch to try them. The download links below point to upstream releases.
 
 <p align="center">
   <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> ·

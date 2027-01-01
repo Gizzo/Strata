@@ -1,6 +1,6 @@
 # Q4S expert transfers on two RTX 3060s
 
-For a long-running Linux CUDA server with enough free host memory, try the **shared split tier** first. It keeps a page-locked copy of every expert, including those initially resident in VRAM. After eviction the engine can upload an expert again from the same contiguous source. At 192K per slot, mean coding decode rose from 74.33 to 89.43 tokens/s. Mean startup rose from 20 to 46 seconds.
+For a long-running Linux CUDA server with enough free host memory, try the **shared split tier** first. It keeps a page-locked copy of every expert, including those initially resident in VRAM. After eviction the engine can upload an expert again from the same contiguous source. At 192K per slot, the [merged build](merged/README.md) raised mean coding decode from 74.65 to 91.68 tokens/s. Mean startup rose from 21 to 44 seconds.
 
 The **swap ring** stages two-part uploads through 64 reusable pinned buffers per device. CUDA events protect buffer reuse. It used much less host RAM but added a CPU copy on each staged promotion. Leave it off unless investigating transfer costs.
 
@@ -36,7 +36,11 @@ The flag takes no value. The separate `--pcie-frac 0` setting keeps direct GPU r
 
 Check for `shared alias verified` on each GPU and a `strata split tier:` summary with the expert count and bytes. The measured pack had 10,240 experts. The tier reserves at least the larger of 3 GiB or 10% of the host memory limit as headroom. Raise this reserve with `STRATA_Q4S_PCIE_TIER_KEEP_MIB` or cap the allocation with `STRATA_Q4S_PCIE_TIER_MIB`. Setting `STRATA_Q4S_PCIE_TIER=0` vetoes the tier. An insufficient budget or failed allocation leaves the original source in use. An incomplete mapping or inconsistent alias stops startup. Ring initialization failure falls back to ordinary copies.
 
-## Measurements
+## Merged build
+
+[Full results and per-request data](merged/README.md) cover the merged CUDA engine and a fresh stock baseline. Both passes showed faster coding decode with the shared tier at all four context reservations. At 256K, the three timed requests took 25.67 seconds with the tier versus 34.90 seconds on stock. Loading the tier added about 21 seconds to startup on average at this capacity.
+
+## Earlier feature builds
 
 These runs compare separate feature builds with locally compiled [v0.2.48 source](https://github.com/Niko1221/Strata/commit/0ad1f3d24c201765f14a0946cff9b4547b2c0daf). They predate the merge. No run here measures both options enabled together.
 
